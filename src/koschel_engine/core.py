@@ -48,6 +48,70 @@ class KoschelFlowerGenerator:
                 centers.append((self.radius * n * math.cos(angle), self.radius * n * math.sin(angle)))
         return centers
 
+class KoschelPatternEngine:
+    def __init__(
+        self,
+        center_x: float = 0.0,
+        center_y: float = 0.0,
+        R: float = 30.0,
+        alpha: float = 0.18,
+        beta: float = 0.12,
+        delta: float = 0.14,
+        freq: float = 0.08,
+        phase: float = 0.0,
+        weight: float = 1.0,
+        gamma: Tuple[float, float, float, float] = (1.0, 0.5, 0.3, 0.12),
+    ) -> None:
+        self.center_x = float(center_x)
+        self.center_y = float(center_y)
+        self.R = float(R)
+        self.alpha = float(alpha)
+        self.beta = float(beta)
+        self.delta = float(delta)
+        self.freq = float(freq)
+        self.phase = float(phase)
+        self.weight = float(weight)
+        self.gamma0, self.gamma1, self.gamma2, self.gamma3 = gamma
+
+    def _phi_k(self, t: float) -> float:
+        return self.delta * math.sin(2 * math.pi * self.freq * t + self.phase)
+
+    def _theta(self, j: int, k: int, t: float) -> float:
+        return (2 * math.pi * j / k) + self._phi_k(t)
+
+    def _A_k(self, i: int, k: int) -> float:
+        return math.sin(2 * math.pi * i / k)
+
+    def _S_k(self, t: float) -> float:
+        return math.sin(2 * math.pi * self.freq * t + self.phase)
+
+    def radial_distance(self, i: int, k: int, t: float) -> float:
+        return self.R * (i + self.alpha * self._A_k(i, k) + self.beta * self._S_k(t))
+
+    def intensity(self, i: int, j: int, k: int, t: float) -> float:
+        A = self._A_k(i, k)
+        theta = self._theta(j, k, t)
+        S = self._S_k(t)
+        return self.weight * (
+            self.gamma0 + self.gamma1 * A + self.gamma2 * math.cos(theta) + self.gamma3 * S
+        )
+
+    def point(self, i: int, j: int, k: int, t: float) -> Tuple[float, float, float]:
+        theta = self._theta(j, k, t)
+        r = self.radial_distance(i, k, t)
+        x = self.center_x + r * math.cos(theta)
+        y = self.center_y + r * math.sin(theta)
+        return x, y, self.intensity(i, j, k, t)
+
+    def generate_points(self, k: int, i_max: int, t: float = 0.0) -> List[Tuple[int, int, float, float, float]]:
+        points = []
+        for i in range(1, i_max + 1):
+            for j in range(k):
+                x, y, intensity = self.point(i, j, k, t)
+                points.append((i, j, x, y, intensity))
+        return points
+
+
 class KoschelCipher:
     def __init__(self, radius: int = 33, layers: int = 9) -> None:
         self.radius = int(radius)
@@ -94,7 +158,7 @@ def smart_calculator():
             if not raw_input_str:
                 continue
             cmd = raw_input_str.lower()
-            nums = [float(n) for n in re.findall(r"[-+]?\d*\.\d+|\d+", raw_input_str)]
+            nums = [float(n) if '.' in n else int(n) for n in re.findall(r"[-+]?\d*\.\d+|\d+", raw_input_str)]
             # A. EXIT / EMERGENCY LOCK
             if cmd in ["exit", "quit"]:
                 if stealth_active:
@@ -111,19 +175,39 @@ def smart_calculator():
                 stealth_active = True
                 print("!!! GEOMETRIC ENGINE ENGAGED !!!")
                 continue
-            # C. LATTICE EXPORT (Saves to working directory by default)
-            if ("save" in cmd or "export" in cmd) and nums:
-                l = int(nums[0])
-                r = nums[1] if len(nums) > 1 else 30
-                gen = KoschelFlowerGenerator(radius=r, layers=l)
-                pts = gen.generate_centers()
-                data = {"layers": l, "radius": r, "points": [{"id": i, "x": round(p[0], 4), "y": round(p[1], 4)} for i, p in enumerate(pts)]}
-                save_path = _default_save_path()
-                with open(save_path, "w") as f:
-                    json.dump(data, f, indent=4)
-                print(f"Lattice Data Saved: {save_path}")
+            # C. PATTERN EXPORT / GENERATION FROM ROTATIONAL GRID EQUATIONS
+            if cmd.startswith("pattern"):
+                if len(nums) < 2:
+                    print("Usage: pattern <k> <i_max> [t] [R] [weight]")
+                    continue
+                k = max(1, int(nums[0]))
+                i_max = max(1, int(nums[1]))
+                t = nums[2] if len(nums) > 2 else 0.0
+                R = nums[3] if len(nums) > 3 else 30.0
+                weight = nums[4] if len(nums) > 4 else 1.0
+                engine = KoschelPatternEngine(R=R, weight=weight)
+                points = engine.generate_points(k, i_max, t)
+                print(f"Pattern generated for symmetry k={k}, layers={i_max}, t={t}, R={R}, weight={weight}")
+                sample_count = min(len(points), 12)
+                for i, j, x, y, intensity in points[:sample_count]:
+                    print(f"i={i}, j={j}, x={x:.4f}, y={y:.4f}, I={intensity:.6f}")
+                if len(points) > sample_count:
+                    print(f"... {len(points) - sample_count} more points")
+                if "save" in cmd or "export" in cmd:
+                    save_path = _default_save_path().replace(".json", "_pattern.json")
+                    data = {
+                        "k": k,
+                        "i_max": i_max,
+                        "t": t,
+                        "R": R,
+                        "weight": weight,
+                        "points": [{"i": i, "j": j, "x": round(x, 4), "y": round(y, 4), "intensity": round(intensity, 6)} for i, j, x, y, intensity in points],
+                    }
+                    with open(save_path, "w") as f:
+                        json.dump(data, f, indent=4)
+                    print(f"Pattern Data Saved: {save_path}")
                 continue
-            # D. NEXT PRIME SEARCH
+            # D. LATTICE EXPORT (Saves to working directory by default)
             elif "next" in cmd and "prime" in cmd and nums:
                 n = int(nums[0])
                 candidate = n + 1
